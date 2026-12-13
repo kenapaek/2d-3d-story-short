@@ -1,0 +1,109 @@
+name: Render 3D Cartoon Video
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      composition_id:
+        description: "Remotion Composition ID to render"
+        required: true
+        default: "TimothyDexter"
+      total_frames:
+        description: "Total frames (30fps * duration_seconds)"
+        required: true
+        default: "2991"
+      audio_path:
+        description: "Mixed audio file path (relative to repo root)"
+        required: false
+        default: "assets/mix.m4a"
+
+jobs:
+  render_chunks:
+    name: Render chunk ${{ matrix.chunk }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        chunk: [0, 1, 2, 3, 4]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Install Chrome headless dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+            libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+            libgbm1 libpango-1.0-0 libcairo2 \
+            $(apt-cache show libasound2t64 >/dev/null 2>&1 && echo libasound2t64 || echo libasound2)
+
+      - name: Render chunk ${{ matrix.chunk }}
+        run: |
+          TOTAL=${{ github.event.inputs.total_frames || '2991' }}
+          COMPOSITION=${{ github.event.inputs.composition_id || 'TimothyDexter' }}
+          CHUNK=${{ matrix.chunk }}
+          CHUNK_SIZE=$(( (TOTAL + 4) / 5 ))
+          START=$(( CHUNK * CHUNK_SIZE ))
+          END=$(( START + CHUNK_SIZE - 1 ))
+          if [ "$END" -ge "$TOTAL" ]; then
+            END=$(( TOTAL - 1 ))
+          fi
+          mkdir -p out
+          npx remotion render src/index.ts "$COMPOSITION" "out/chunk_${CHUNK}.mp4" \
+            --frames="${START}-${END}" \
+            --gl=swangle \
+            --concurrency=2 \
+            --timeout=120000
+
+      - name: Upload chunk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: out/chunk_${{ matrix.chunk }}.mp4
+
+  mux_final:
+    name: Mux & QA Final Video
+    needs: render_chunks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: Download all chunk artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: out/chunks
+
+      - name: Concatenate & mux with audio
+        run: |
+          AUDIO="${{ github.event.inputs.audio_path || 'assets/mix.m4a' }}"
+          mkdir -p out
+          > out/concat.txt
+          for i in 0 1 2 3 4; do
+            echo "file '$(pwd)/out/chunks/chunk-${i}/chunk_${i}.mp4'" >> out/concat.txt
+          done
+          ffmpeg -y -f concat -safe 0 -i out/concat.txt -c copy out/video_only.mp4
+          bash tools/finish.sh "TimothyDexter" out/video_only.mp4 "$AUDIO"
+
+      - name: Upload final MP4 and QA sheet
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-video
+          path: |
+            out/TimothyDexter_final.mp4
+            out/qa_sheet.jpg
