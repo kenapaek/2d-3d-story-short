@@ -1,0 +1,89 @@
+name: Render 2D3D Story Short (15 Chunks)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      composition_id:
+        description: "Remotion composition ID"
+        required: false
+        default: "TychoBraheShort"
+      total_frames:
+        description: "Total frames (ceil(duration * 30))"
+        required: false
+        default: "2422"
+      audio_path:
+        description: "Audio mix path"
+        required: false
+        default: "assets/mix.m4a"
+      output_name:
+        description: "Output MP4 base name (no .mp4)"
+        required: false
+        default: "tycho-brahe-short"
+
+jobs:
+  render_chunks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - name: Install dependencies
+        run: npm ci
+      - name: Install headless Chrome dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 $(apt-cache show libasound2t64 >/dev/null 2>&1 && echo libasound2t64 || echo libasound2)
+      - name: Render chunk ${{ matrix.chunk }}
+        run: |
+          COMP_ID="${{ github.event.inputs.composition_id || 'TychoBraheShort' }}"
+          TOTAL="${{ github.event.inputs.total_frames || '2422' }}"
+          CHUNK_SIZE=$(( (TOTAL + 14) / 15 ))
+          CHUNK_START=$(( ${{ matrix.chunk }} * CHUNK_SIZE ))
+          CHUNK_END=$(( CHUNK_START + CHUNK_SIZE - 1 ))
+          if [ "$CHUNK_END" -ge "$TOTAL" ]; then CHUNK_END=$(( TOTAL - 1 )); fi
+          mkdir -p out
+          if [ "$CHUNK_START" -le "$CHUNK_END" ]; then
+            npx remotion render src/index.ts "$COMP_ID" "out/chunk_${{ matrix.chunk }}.mp4" \
+              --frames="${CHUNK_START}-${CHUNK_END}" \
+              --gl=swangle \
+              --concurrency=2 \
+              --timeout=120000 \
+              --muted
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk }}
+          path: out/chunk_${{ matrix.chunk }}.mp4
+          if-no-files-found: error
+
+  mux_final:
+    needs: render_chunks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Download all 15 chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: out
+          merge-multiple: true
+      - name: Concat and mux audio
+        run: |
+          AUDIO_PATH="${{ github.event.inputs.audio_path || 'assets/mix.m4a' }}"
+          OUT_NAME="${{ github.event.inputs.output_name || 'tycho-brahe-short' }}"
+          bash tools/finish.sh "$AUDIO_PATH" "out/${OUT_NAME}.mp4"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.event.inputs.output_name || 'tycho-brahe-short' }}-video
+          path: out/${{ github.event.inputs.output_name || 'tycho-brahe-short' }}.mp4
+          if-no-files-found: error
