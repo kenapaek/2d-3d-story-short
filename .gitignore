@@ -1,0 +1,12 @@
+node_modules/
+out/
+dist/
+work/
+build/
+artifacts/
+*.wav
+*.mp4
+*.zip
+preview*.png
+!assets/mix.m4a
+!public/mix.m4a
