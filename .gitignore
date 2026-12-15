@@ -1,0 +1,6 @@
+node_modules/
+out/
+work/
+*.wav
+!assets/mix.m4a
+!public/mix.m4a
